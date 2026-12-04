@@ -1,0 +1,155 @@
+# Homelab (psIQos/beszel, HL-159): zieht den Branch homelab wöchentlich auf das neueste stabile Beszel-Release nach.
+#   1. neuestes Upstream-Tag vX.Y.Z bestimmen; ist homelab schon darauf, Ende
+#   2. eigene Commits per Rebase darauf setzen, Hub-Tests und Oberflächen-Build
+#   3. homelab pushen, Tag homelab-vX.Y.Z-1 setzen, Image bauen (homelab-image.yml)
+# Scheitert ein Schritt, legt der Lauf ein Issue mit Label homelab-sync an. Die Wache auf dem Tower meldet neue
+# Images und offene Issues per Push; ausgerollt wird bewusst von Hand (HL-159 im Homelab-Repo).
+# Test ohne Folgen: gh workflow run homelab-sync.yml -R psIQos/beszel -f branch=<Testbranch> [-f ziel=vX.Y.Z]
+#   (anderer Branch: kein Tag, Image-Tag test-<commit>, mit -f bauen=false gar kein Image)
+name: Homelab-Sync
+
+on:
+  schedule:
+    - cron: "17 4 * * 1"   # montags 04:17 UTC
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch mit den eigenen Commits"
+        default: homelab
+      ziel:
+        description: "Upstream-Tag (leer = neuestes stabiles Release)"
+        default: ""
+      bauen:
+        description: "Image bauen"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  issues: write
+  packages: write
+
+concurrency: homelab-sync
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      BRANCH: ${{ inputs.branch || 'homelab' }}
+      ZIEL: ${{ inputs.ziel }}
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      ref: ${{ steps.push.outputs.ref }}
+      tag: ${{ steps.push.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BRANCH }}
+          fetch-depth: 0
+
+      - name: Stand bestimmen
+        id: stand
+        run: |
+          git fetch --quiet --tags https://github.com/henrygd/beszel.git
+          alt=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD)
+          neu=${ZIEL:-$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)}
+          echo "alt=$alt" >> "$GITHUB_OUTPUT"
+          echo "neu=$neu" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [ "$alt" = "$neu" ] || [ "$(printf '%s\n%s\n' "$alt" "$neu" | sort -V | tail -1)" = "$alt" ]; then
+            echo "aktuell=1" >> "$GITHUB_OUTPUT"
+            echo "$BRANCH steht auf $alt, neuestes Release $neu: nichts zu tun" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "$BRANCH: $alt → $neu" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Eigene Commits umsetzen
+        if: steps.stand.outputs.aktuell != '1'
+        env:
+          ALT: ${{ steps.stand.outputs.alt }}
+          NEU: ${{ steps.stand.outputs.neu }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git log --oneline "$ALT"..HEAD
+          git rebase --onto "$NEU" "$ALT"
+
+      - uses: actions/setup-go@v6
+        if: steps.stand.outputs.aktuell != '1'
+        with:
+          go-version-file: go.mod
+
+      - name: Hub-Tests
+        if: steps.stand.outputs.aktuell != '1'
+        run: |
+          mkdir -p internal/site/dist && touch internal/site/dist/index.html
+          go test -tags "testing no_ui" ./internal/hub/... ./internal/records/... ./internal/migrations/...
+
+      - uses: oven-sh/setup-bun@v2
+        if: steps.stand.outputs.aktuell != '1'
+
+      - name: Oberfläche bauen (Typprüfung)
+        if: steps.stand.outputs.aktuell != '1'
+        run: |
+          bun install --no-save --cwd ./internal/site
+          bun run --cwd ./internal/site build
+          git checkout -- internal/site
+          git status --short
+
+      - name: Pushen und Tag setzen
+        id: push
+        if: steps.stand.outputs.aktuell != '1'
+        env:
+          NEU: ${{ steps.stand.outputs.neu }}
+          SHA: ${{ steps.stand.outputs.sha }}
+        run: |
+          git push --force-with-lease="$BRANCH:$SHA" origin "HEAD:$BRANCH"
+          ref=$(git rev-parse HEAD)
+          if [ "$BRANCH" = homelab ]; then
+            tag="homelab-$NEU-1"
+            git tag "$tag" && git push origin "$tag"
+            echo "ref=$tag" >> "$GITHUB_OUTPUT"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=$ref" >> "$GITHUB_OUTPUT"
+            echo "tag=test-${ref::7}" >> "$GITHUB_OUTPUT"
+          fi
+          # früher fehlgeschlagene Umzüge sind damit erledigt
+          for n in $(gh issue list -R "$GITHUB_REPOSITORY" --label homelab-sync --state open --json number --jq '.[].number'); do
+            gh issue close "$n" -R "$GITHUB_REPOSITORY" -c "Erledigt: $BRANCH steht jetzt auf $NEU ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID)"
+          done
+
+      - name: Issue bei Fehler
+        if: failure() && steps.stand.outputs.aktuell != '1'
+        env:
+          NEU: ${{ steps.stand.outputs.neu }}
+        run: |
+          titel="Beszel $NEU: automatischer Umzug fehlgeschlagen"
+          lauf="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          offen=$(gh issue list -R "$GITHUB_REPOSITORY" --label homelab-sync --state open --search "\"$titel\" in:title" --json number --jq '.[0].number')
+          if [ -n "$offen" ]; then
+            gh issue comment "$offen" -R "$GITHUB_REPOSITORY" -b "Wieder fehlgeschlagen: $lauf"
+          else
+            gh issue create -R "$GITHUB_REPOSITORY" --label homelab-sync --title "$titel" \
+              --body "Der wöchentliche Umzug von \`$BRANCH\` auf $NEU ist gescheitert (Rebase-Konflikt, Tests oder Build). Lauf: $lauf. Von Hand nach HOMELAB.md umziehen."
+          fi
+
+  image:
+    needs: sync
+    if: needs.sync.outputs.ref != '' && inputs.bauen != false
+    uses: ./.github/workflows/homelab-image.yml
+    with:
+      ref: ${{ needs.sync.outputs.ref }}
+      tag: ${{ needs.sync.outputs.tag }}
+
+  image-fehler:
+    needs: [sync, image]
+    if: failure() && needs.image.result == 'failure'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          gh issue create -R "$GITHUB_REPOSITORY" --label homelab-sync \
+            --title "Image-Build fehlgeschlagen (${{ needs.sync.outputs.ref }})" \
+            --body "Umzug gepusht, aber das Image wurde nicht gebaut. Lauf: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Neu starten: gh workflow run homelab-image.yml -R $GITHUB_REPOSITORY -f ref=${{ needs.sync.outputs.ref }}"
