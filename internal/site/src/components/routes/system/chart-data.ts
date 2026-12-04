@@ -97,3 +97,48 @@ export function dockerOrPodman(str: string, isPodman: boolean): string {
 	}
 	return str
 }
+
+// homelab (psIQos/beszel, HL-159): 5 and 15 minute ranges from the stats_fine collection (10-second values)
+
+/** Drop points older than rangeMs (and gap markers left at the start). */
+export function trimToRange<T extends { created: string | number | null }>(data: T[], rangeMs: number): T[] {
+	const cutoff = Date.now() - rangeMs
+	let start = 0
+	while (start < data.length && (data[start].created === null || (data[start].created as number) < cutoff)) {
+		start++
+	}
+	return start ? data.slice(start) : data
+}
+
+/** Stored fine values for the range, converted to the same shape as realtime points. */
+export async function getFineStats(
+	systemId: string,
+	chartTime: ChartTimes,
+	expectedInterval: number
+): Promise<{ systemStats: SystemStatsRecord[]; containerData: ChartDataContainer[] }> {
+	const records = await pb
+		.collection<{ created: string; stats: SystemStatsRecord["stats"]; containers: ContainerStatsRecord["stats"] | null }>(
+			"stats_fine"
+		)
+		.getFullList({
+			filter: pb.filter("system={:id} && created > {:created}", {
+				id: systemId,
+				created: getPbTimestamp(chartTime),
+			}),
+			fields: "created,stats,containers",
+			sort: "created",
+		})
+	const stats: SystemStatsRecord[] = []
+	const containers: ChartDataContainer[] = []
+	for (const record of records) {
+		const created = new Date(record.created).getTime()
+		stats.push({ created, stats: record.stats } as SystemStatsRecord)
+		if (record.containers?.length) {
+			containers.push(makeContainerPoint(created, record.containers))
+		}
+	}
+	return {
+		systemStats: appendData([], stats, expectedInterval),
+		containerData: appendData([], containers, expectedInterval),
+	}
+}

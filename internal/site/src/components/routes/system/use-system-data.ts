@@ -27,7 +27,15 @@ import type {
 	SystemStatsRecord,
 } from "@/types"
 import { $router, navigate } from "../../router"
-import { appendData, cache, getStats, makeContainerData, makeContainerPoint } from "./chart-data"
+import {
+	appendData,
+	cache,
+	getFineStats,
+	getStats,
+	makeContainerData,
+	makeContainerPoint,
+	trimToRange,
+} from "./chart-data"
 
 export type SystemData = ReturnType<typeof useSystemData>
 
@@ -140,7 +148,7 @@ export function useSystemData(id: string) {
 			.then(setDetails)
 	}, [system.id])
 
-	// subscribe to realtime metrics if chart time is 1m
+	// subscribe to realtime metrics if chart time is live (1m, homelab: 5m and 15m)
 	useEffect(() => {
 		let unsub = () => {}
 		// subscribe() resolves only after the server confirms the subscription. If the
@@ -148,7 +156,7 @@ export function useSystemData(id: string) {
 		// realtime connection behind a proxy), unsub is still the no-op above, so the
 		// subscription would stay active and its 1m points would overwrite the history.
 		let cancelled = false
-		if (!system.id || chartTime !== "1m") {
+		if (!system.id || !chartTimeData[chartTime].live) {
 			return
 		}
 		if (system.status !== SystemStatus.Up || parseSemVer(system?.info?.v).minor < 13) {
@@ -156,9 +164,16 @@ export function useSystemData(id: string) {
 			return
 		}
 		let isFirst = true
-		const { expectedInterval } = chartTimeData["1m"]
-		pb.realtime
-			.subscribe(
+		const { expectedInterval, fine } = chartTimeData[chartTime]
+		const systemId = system.id
+		// homelab (HL-159): 5m/15m keep all points inside the time range instead of the last 60
+		const rangeMs = Date.now() - chartTimeData[chartTime].getOffset(new Date()).getTime()
+		const append = <T extends { created: string | number | null }>(prev: T[], point: T): T[] =>
+			fine
+				? trimToRange(appendData(prev, [point], expectedInterval), rangeMs)
+				: appendData(prev, [point], expectedInterval, 60)
+		const subscribe = () =>
+			pb.realtime.subscribe(
 				`rt_metrics`,
 				(data: { container: ContainerStatsRecord[]; info: SystemInfo; stats: SystemStats }) => {
 					if (cancelled) {
@@ -177,14 +192,32 @@ export function useSystemData(id: string) {
 						setContainerData(containerPoint ? [containerPoint] : [])
 						return
 					}
-					setSystemStats((prev) => appendData(prev, [statsPoint], expectedInterval, 60))
+					setSystemStats((prev) => append(prev, statsPoint))
 					if (containerPoint) {
-						setContainerData((prev) => appendData(prev, [containerPoint], expectedInterval, 60))
+						setContainerData((prev) => append(prev, containerPoint))
 					}
 				},
-				{ query: { system: system.id } }
+				{ query: { system: systemId } }
 			)
+		// homelab (HL-159): 5m/15m start with the stored 10-second values (stats_fine), then continue live
+		const prefill = fine
+			? getFineStats(systemId, chartTime, expectedInterval)
+					.then(({ systemStats, containerData }) => {
+						if (cancelled || !systemStats.length) {
+							return
+						}
+						isFirst = false
+						setSystemStats(systemStats)
+						setContainerData(containerData)
+					})
+					.catch(() => {})
+			: Promise.resolve()
+		prefill
+			.then(() => (cancelled ? undefined : subscribe()))
 			.then((us) => {
+				if (!us) {
+					return
+				}
 				if (cancelled) {
 					us()
 					return
@@ -216,7 +249,7 @@ export function useSystemData(id: string) {
 	// also when new info comes in via systemManager realtime connection, indicating an update)
 	useEffect(() => {
 		const requestId = ++statsRequestId.current
-		if (!system.id || !chartTime || chartTime === "1m") {
+		if (!system.id || !chartTime || chartTimeData[chartTime].live) {
 			return
 		}
 
@@ -335,7 +368,7 @@ export function useSystemData(id: string) {
 	}, [id, systems, displayMode, activeTab])
 
 	// derived values
-	const isLongerChart = !["1m", "1h"].includes(chartTime)
+	const isLongerChart = !["1m", "5m", "15m", "1h"].includes(chartTime)
 	const showMax = maxValues && isLongerChart
 	const dataEmpty = !chartLoading && chartData.systemStats?.length === 0
 	const lastGpus = systemStats.at(-1)?.stats?.g

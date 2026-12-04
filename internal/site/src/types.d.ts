@@ -371,7 +371,7 @@ export interface ContainerRecord extends RecordModel {
 	updated: number
 }
 
-export type ChartTimes = "1m" | "1h" | "12h" | "24h" | "1w" | "30d"
+export type ChartTimes = "1m" | "5m" | "15m" | "1h" | "12h" | "24h" | "1w" | "30d"
 
 export interface ChartTimeData {
 	[key: string]: {
@@ -382,6 +382,10 @@ export interface ChartTimeData {
 		format: (timestamp: string) => string
 		getOffset: (endTime: Date) => Date
 		minVersion?: string
+		/** homelab (HL-159): Live-Werte jede Sekunde statt gespeicherter Verlauf */
+		live?: boolean
+		/** homelab (HL-159): beim Öffnen aus stats_fine (10-s-Werte) vorfüllen, dann live weiter */
+		fine?: boolean
 	}
 }
 

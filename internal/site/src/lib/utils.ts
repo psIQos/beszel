@@ -126,6 +126,11 @@ export const updateFavicon = (() => {
 	}
 })()
 
+/** homelab (HL-159): Beschriftung ohne Lingui-Katalog (eigene Texte fehlen in den Übersetzungen) */
+function homelabLabel(minutes: number) {
+	return (i18n.locale || "").startsWith("de") ? `${minutes} Minuten` : `${minutes} minutes`
+}
+
 export const chartTimeData: ChartTimeData = {
 	"1m": {
 		type: "1m",
@@ -135,6 +140,30 @@ export const chartTimeData: ChartTimeData = {
 		ticks: 3,
 		getOffset: (endTime: Date) => timeMinute.offset(endTime, -1),
 		minVersion: "0.13.0",
+		live: true,
+	},
+	// homelab (psIQos/beszel, HL-159): 5 und 15 Minuten, vorgefüllt aus stats_fine (10-s-Werte), dann live
+	"5m": {
+		type: "1m",
+		expectedInterval: 10_000,
+		label: () => homelabLabel(5),
+		format: (timestamp: string) => hourWithSeconds(timestamp),
+		ticks: 5,
+		getOffset: (endTime: Date) => timeMinute.offset(endTime, -5),
+		minVersion: "0.13.0",
+		live: true,
+		fine: true,
+	},
+	"15m": {
+		type: "1m",
+		expectedInterval: 10_000,
+		label: () => homelabLabel(15),
+		format: (timestamp: string) => hourWithMinutes(timestamp),
+		ticks: 5,
+		getOffset: (endTime: Date) => timeMinute.offset(endTime, -15),
+		minVersion: "0.13.0",
+		live: true,
+		fine: true,
 	},
 	"1h": {
 		type: "1m",

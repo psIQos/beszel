@@ -107,6 +107,9 @@ func (sm *SystemManager) Initialize() error {
 		return err
 	}
 
+	// homelab (HL-159): feine Werte für 5/15 min, siehe homelab_fine_stats.go
+	sm.startFineStatsWorker()
+
 	// Load existing systems from database (excluding paused ones)
 	var systems []*System
 	err = sm.hub.DB().NewQuery("SELECT id, host, port, status FROM systems WHERE status != 'paused'").All(&systems)

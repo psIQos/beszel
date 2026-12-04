@@ -20,8 +20,8 @@ export default memo(function ChartTimeSelect({
 	const chartTime = useStore(chartTimeStore)
 
 	// remove chart times that are not supported by the system agent version
-	const availableChartTimes = Object.entries(chartTimeData).filter(([value, { minVersion }]) => {
-		if (value === "1m" && !allowRealtime) {
+	const availableChartTimes = Object.entries(chartTimeData).filter(([_value, { minVersion, live }]) => {
+		if (live && !allowRealtime) {
 			return false
 		}
 		if (!minVersion) {
